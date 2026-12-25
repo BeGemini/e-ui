@@ -96,30 +96,36 @@ function safePart(value: string, fallback: string): string {
 }
 
 /**
- * Uploads the talk's video (converted to MP4) and subtitles to COS.
+ * Uploads subtitles to COS and optionally adds an MP4 video backup.
  * The returned `videoUrl` stays TED's HLS stream as the primary playback
- * source; `videoFallbackUrl` is the COS copy the player falls back to when
- * the TED stream fails (e.g. network timeouts).
+ * source; `videoFallbackUrl` is present when the player can fall back to COS.
  */
 export async function uploadTedTalkAssets(
   { source, resources, subtitleContent }: TedTalkAssets,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  uploadVideoToCos = false
 ): Promise<TedFetchSuccessResponse> {
-  await assertFfmpegAvailable(signal);
-  const temporaryDirectory = await mkdtemp(join(tmpdir(), 'e-ui-ted-'));
-  const outputPath = join(temporaryDirectory, 'talk.mp4');
   const prefix = `TED/${safePart(source.tedId, 'talk')}-${safePart(source.slug, 'talk')}/${randomUUID()}`;
   const subtitleUrl = `${prefix}.vtt`;
-  const videoFallbackUrl = `${prefix}.mp4`;
   const videoUrl = resources.hlsStreamUrl;
   const uploadedKeys: string[] = [];
+  let temporaryDirectory: string | null = null;
+  let videoFallbackUrl: string | undefined;
 
   try {
-    await convertToMp4(resources.hlsStreamUrl, outputPath, signal);
+    if (uploadVideoToCos) {
+      await assertFfmpegAvailable(signal);
+      temporaryDirectory = await mkdtemp(join(tmpdir(), 'e-ui-ted-'));
+      videoFallbackUrl = `${prefix}.mp4`;
+      await convertToMp4(resources.hlsStreamUrl, join(temporaryDirectory, 'talk.mp4'), signal);
+    }
+
     signal?.throwIfAborted();
     try {
-      await uploadFile(videoFallbackUrl, createReadStream(outputPath), 'video/mp4');
-      uploadedKeys.push(videoFallbackUrl);
+      if (videoFallbackUrl && temporaryDirectory) {
+        await uploadFile(videoFallbackUrl, createReadStream(join(temporaryDirectory, 'talk.mp4')), 'video/mp4');
+        uploadedKeys.push(videoFallbackUrl);
+      }
       await uploadFile(subtitleUrl, subtitleContent, 'text/vtt; charset=utf-8');
       uploadedKeys.push(subtitleUrl);
     } catch {
@@ -127,16 +133,14 @@ export async function uploadTedTalkAssets(
     }
 
     signal?.throwIfAborted();
-    // Probe the uploaded COS copy: it validates the fallback the player will
-    // actually switch to, and it works even when TED is unreachable from here.
     let probe: TedFetchSuccessResponse['probe'];
     try {
-      probe = await probeExercise(videoFallbackUrl, subtitleUrl);
+      probe = await probeExercise(videoFallbackUrl ?? videoUrl, subtitleUrl);
     } catch {
-      throw new TedMediaError('RESOURCE_VALIDATION_FAILED', 'Could not validate the uploaded TED media');
+      throw new TedMediaError('RESOURCE_VALIDATION_FAILED', 'Could not validate TED media');
     }
     if (!probe.ok || probe.subtitle.subtitleFormat !== 'vtt' || (probe.subtitle.totalSentences ?? 0) === 0) {
-      throw new TedMediaError('RESOURCE_VALIDATION_FAILED', 'The uploaded TED media did not pass validation');
+      throw new TedMediaError('RESOURCE_VALIDATION_FAILED', 'The TED media did not pass validation');
     }
     signal?.throwIfAborted();
     return { videoUrl, videoFallbackUrl, subtitleUrl, probe };
@@ -144,6 +148,6 @@ export async function uploadTedTalkAssets(
     await Promise.allSettled(uploadedKeys.map((key) => deleteFile(key)));
     throw error;
   } finally {
-    await rm(temporaryDirectory, { recursive: true, force: true });
+    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
   }
 }

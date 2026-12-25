@@ -56,7 +56,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const assets = await fetchTedTalkAssets(parsed.data.url, controller.signal);
-    const result = await uploadTedTalkAssets(assets, controller.signal);
+    const result = await uploadTedTalkAssets(assets, controller.signal, parsed.data.uploadVideoToCos);
     return NextResponse.json<TedFetchSuccessResponse>(result);
   } catch (error) {
     if (timedOut) {

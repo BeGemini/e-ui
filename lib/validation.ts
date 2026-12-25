@@ -184,4 +184,22 @@ export const AdminExerciseFetchTedSchema = z.object({
       return false;
     }
   }, 'Enter a valid TED Talk URL'),
+  uploadVideoToCos: z.boolean().default(false),
+});
+
+export const AdminExerciseFetchBbcSchema = z.object({
+  url: requiredText(2000, 'BBC Learning English URL').refine((value) => {
+    try {
+      const url = new URL(value);
+      return (
+        url.protocol === 'https:' &&
+        (url.hostname === 'www.bbc.co.uk' || url.hostname === 'www.bbc.com') &&
+        url.username === '' &&
+        url.password === '' &&
+        /^\/learningenglish\/english\/features\/[^/]+\/ep-\d+/.test(url.pathname)
+      );
+    } catch {
+      return false;
+    }
+  }, 'Enter a valid BBC Learning English episode URL'),
 });

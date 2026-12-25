@@ -11,9 +11,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { AdminExerciseCreateSchema, AdminExerciseFetchTedSchema, AdminExerciseProbeSchema } from '@/lib/validation';
+import { AdminExerciseCreateSchema, AdminExerciseFetchBbcSchema, AdminExerciseFetchTedSchema, AdminExerciseProbeSchema } from '@/lib/validation';
 import type {
   AdminExerciseCreateResponse,
+  BbcFetchErrorResponse,
+  BbcFetchStatus,
+  BbcFetchSuccessResponse,
   Difficulty,
   ExerciseProbeResult,
   ProbeIssue,
@@ -35,6 +38,7 @@ interface ExerciseFormDialogProps {
 const INHERIT = '__inherit__';
 
 type TedApiResponse = Partial<TedFetchSuccessResponse> & TedFetchErrorResponse;
+type BbcApiResponse = Partial<BbcFetchSuccessResponse> & BbcFetchErrorResponse;
 
 function ProbeError({ id, issue }: { id: string; issue?: ProbeIssue }) {
   if (!issue) return null;
@@ -63,10 +67,17 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
 
   const [activeTab, setActiveTab] = useState('manual');
   const [tedUrl, setTedUrl] = useState('');
+  const [tedUploadVideoToCos, setTedUploadVideoToCos] = useState(false);
   const [tedStatus, setTedStatus] = useState<TedFetchStatus>('idle');
   const [tedError, setTedError] = useState('');
   const tedController = useRef<AbortController | null>(null);
   const tedOperation = useRef(0);
+
+  const [bbcUrl, setBbcUrl] = useState('');
+  const [bbcStatus, setBbcStatus] = useState<BbcFetchStatus>('idle');
+  const [bbcError, setBbcError] = useState('');
+  const bbcController = useRef<AbortController | null>(null);
+  const bbcOperation = useRef(0);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -75,6 +86,8 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
       mounted.current = false;
       tedOperation.current += 1;
       tedController.current?.abort();
+      bbcOperation.current += 1;
+      bbcController.current?.abort();
     };
   }, []);
 
@@ -87,8 +100,18 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
     }
   };
 
+  const invalidateBbcFetch = () => {
+    bbcOperation.current += 1;
+    bbcController.current?.abort();
+    bbcController.current = null;
+    if (mounted.current) {
+      setBbcStatus((current) => (current === 'fetching' ? 'idle' : current));
+    }
+  };
+
   const changeResource = (setter: (value: string) => void) => (value: string) => {
     invalidateTedFetch();
+    invalidateBbcFetch();
     setter(value);
     setProbe(null);
     setVideoFallbackUrl('');
@@ -98,11 +121,15 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
   const handleTabChange = (value: string | number) => {
     const nextTab = String(value);
     if (nextTab !== 'ted' && tedStatus === 'fetching') invalidateTedFetch();
+    if (nextTab !== 'bbc' && bbcStatus === 'fetching') invalidateBbcFetch();
     setActiveTab(nextTab);
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) invalidateTedFetch();
+    if (!nextOpen) {
+      invalidateTedFetch();
+      invalidateBbcFetch();
+    }
     onOpenChange(nextOpen);
   };
 
@@ -136,7 +163,7 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
   const fetchTed = async () => {
     if (tedStatus === 'fetching') return;
     setFormError('');
-    const check = AdminExerciseFetchTedSchema.safeParse({ url: tedUrl });
+    const check = AdminExerciseFetchTedSchema.safeParse({ url: tedUrl, uploadVideoToCos: tedUploadVideoToCos });
     if (!check.success) {
       setFieldErrors((prev) => ({ ...prev, ...z.flattenError(check.error).fieldErrors }));
       return;
@@ -153,7 +180,7 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
     try {
       const res = await adminFetch<TedApiResponse>('/api/admin/exercises/fetch-ted', {
         method: 'POST',
-        body: { url: check.data.url },
+        body: { url: check.data.url, uploadVideoToCos: check.data.uploadVideoToCos },
         signal: controller.signal,
       });
       if (!mounted.current || operation !== tedOperation.current) return;
@@ -163,14 +190,19 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
         setTedStatus('error');
         return;
       }
-      if (!res.data.videoUrl || !res.data.videoFallbackUrl || !res.data.subtitleUrl || !res.data.probe?.ok) {
+      if (
+        !res.data.videoUrl ||
+        !res.data.subtitleUrl ||
+        !res.data.probe?.ok ||
+        (check.data.uploadVideoToCos && !res.data.videoFallbackUrl)
+      ) {
         setTedError('The server returned incomplete TED media. Please retry.');
         setTedStatus('error');
         return;
       }
 
       setVideoUrl(res.data.videoUrl);
-      setVideoFallbackUrl(res.data.videoFallbackUrl);
+      setVideoFallbackUrl(res.data.videoFallbackUrl ?? '');
       setSubtitleUrl(res.data.subtitleUrl);
       setProbe(res.data.probe);
       setWarningAcknowledged(false);
@@ -183,6 +215,59 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
       setTedStatus('error');
     } finally {
       if (operation === tedOperation.current) tedController.current = null;
+    }
+  };
+
+  const fetchBbc = async () => {
+    if (bbcStatus === 'fetching') return;
+    setFormError('');
+    const check = AdminExerciseFetchBbcSchema.safeParse({ url: bbcUrl });
+    if (!check.success) {
+      setFieldErrors((prev) => ({ ...prev, ...z.flattenError(check.error).fieldErrors }));
+      return;
+    }
+
+    invalidateBbcFetch();
+    const operation = bbcOperation.current;
+    const controller = new AbortController();
+    bbcController.current = controller;
+    setFieldErrors((prev) => ({ ...prev, url: undefined }));
+    setBbcError('');
+    setBbcStatus('fetching');
+
+    try {
+      const res = await adminFetch<BbcApiResponse>('/api/admin/exercises/fetch-bbc', {
+        method: 'POST',
+        body: { url: check.data.url },
+        signal: controller.signal,
+      });
+      if (!mounted.current || operation !== bbcOperation.current) return;
+      if (!res.ok) {
+        setFieldErrors(toFieldErrors(res.data));
+        setBbcError(res.data.error ?? 'Could not fetch BBC media');
+        setBbcStatus('error');
+        return;
+      }
+      if (!res.data.videoUrl || !res.data.videoFallbackUrl || !res.data.subtitleUrl || !res.data.probe?.ok) {
+        setBbcError('The server returned incomplete BBC media. Please retry.');
+        setBbcStatus('error');
+        return;
+      }
+
+      setVideoUrl(res.data.videoUrl);
+      setVideoFallbackUrl(res.data.videoFallbackUrl);
+      setSubtitleUrl(res.data.subtitleUrl);
+      setProbe(res.data.probe);
+      setWarningAcknowledged(false);
+      setFieldErrors((prev) => ({ ...prev, videoUrl: undefined, subtitleUrl: undefined, url: undefined }));
+      setBbcStatus('success');
+    } catch (error) {
+      if (!mounted.current || operation !== bbcOperation.current) return;
+      if (error instanceof Error && error.name === 'AbortError') return;
+      setBbcError('Network error. Please retry.');
+      setBbcStatus('error');
+    } finally {
+      if (operation === bbcOperation.current) bbcController.current = null;
     }
   };
 
@@ -230,7 +315,7 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
 
   const hasWarnings = (probe?.warnings.length ?? 0) > 0;
   const canSave =
-    Boolean(probe?.ok) && (!hasWarnings || warningAcknowledged) && !saving && !probing && tedStatus !== 'fetching';
+    Boolean(probe?.ok) && (!hasWarnings || warningAcknowledged) && !saving && !probing && tedStatus !== 'fetching' && bbcStatus !== 'fetching';
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -238,7 +323,7 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
         <DialogHeader>
           <DialogTitle>New exercise</DialogTitle>
           <DialogDescription>
-            Enter COS paths manually or fetch a TED Talk. Format, sentence count and duration are read automatically.
+            Enter COS paths manually or fetch a TED Talk / BBC episode. Format, sentence count and duration are read automatically.
           </DialogDescription>
         </DialogHeader>
 
@@ -274,9 +359,10 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
           </FormField>
 
           <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
-            <TabsList className="grid w-full grid-cols-2">
+            <TabsList className="grid w-full grid-cols-3">
               <TabsTrigger value="manual">Manual</TabsTrigger>
               <TabsTrigger value="ted">Fetch TED Talks</TabsTrigger>
+              <TabsTrigger value="bbc">Fetch BBC</TabsTrigger>
             </TabsList>
             <TabsContent value="manual" className="grid gap-4 pt-4">
               <FormField
@@ -315,7 +401,7 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
               </FormField>
               {probe && !probe.subtitle.ok && <ProbeError id="exercise-subtitle-probe" issue={probe.subtitle.error} />}
 
-              <Button type="button" variant="outline" onClick={runProbe} disabled={probing || saving || tedStatus === 'fetching'}>
+              <Button type="button" variant="outline" onClick={runProbe} disabled={probing || saving || tedStatus === 'fetching' || bbcStatus === 'fetching'}>
                 {probing && <Loader2 className="animate-spin" aria-hidden="true" />}
                 {probing ? 'Validating…' : 'Validate resources'}
               </Button>
@@ -345,10 +431,21 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
                 )}
               </FormField>
               <div className="flex items-center gap-2">
-                <Checkbox id="exercise-ted-upload-to-cos" checked disabled aria-hidden="true" />
-                <Label htmlFor="exercise-ted-upload-to-cos">
-                  A backup copy of the video is always uploaded to COS. Playback starts from TED and switches to the COS copy if TED times out.
-                </Label>
+                <Checkbox
+                  id="exercise-ted-upload-to-cos"
+                  checked={tedUploadVideoToCos}
+                  onCheckedChange={(checked) => {
+                    invalidateTedFetch();
+                    setTedUploadVideoToCos(checked === true);
+                    setTedError('');
+                    setTedStatus('idle');
+                    setProbe(null);
+                    setVideoFallbackUrl('');
+                    setWarningAcknowledged(false);
+                  }}
+                  disabled={saving || tedStatus === 'fetching'}
+                />
+                <Label htmlFor="exercise-ted-upload-to-cos">Upload a backup copy of the video to COS for fallback playback</Label>
               </div>
               <Button type="button" variant="outline" onClick={fetchTed} disabled={tedStatus === 'fetching' || saving || probing}>
                 {tedStatus === 'fetching' && <Loader2 className="animate-spin" aria-hidden="true" />}
@@ -359,8 +456,9 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
                 <Alert aria-live="polite">
                   <AlertTitle>Ready to fetch</AlertTitle>
                   <AlertDescription>
-                    The video and its English subtitles will be saved to COS. Playback starts from the TED stream and
-                    automatically switches to the COS copy if TED times out.
+                    {tedUploadVideoToCos
+                      ? 'The video and its English subtitles will be saved to COS. Playback starts from the TED stream and switches to the COS copy if TED times out.'
+                      : 'The English subtitles will be saved to COS. Playback uses the TED stream without a COS video backup.'}
                   </AlertDescription>
                 </Alert>
               )}
@@ -384,6 +482,78 @@ export function ExerciseFormDialog({ open, onOpenChange, episodes, defaultEpisod
                 <Alert aria-live="polite">
                   <CheckCircle2 />
                   <AlertTitle>TED media ready</AlertTitle>
+                  <AlertDescription>
+                    <span className="block break-all">Video: {videoUrl}</span>
+                    {videoFallbackUrl && <span className="block break-all">Fallback (COS): {videoFallbackUrl}</span>}
+                    <span className="block break-all">Subtitle: {subtitleUrl}</span>
+                  </AlertDescription>
+                </Alert>
+              )}
+            </TabsContent>
+            <TabsContent value="bbc" className="grid gap-4 pt-4">
+              <FormField
+                id="exercise-bbc-url"
+                label="BBC Learning English URL"
+                required
+                error={fieldErrors.url}
+                hint="One public episode page, for example https://www.bbc.co.uk/learningenglish/english/features/6-minute-english_2026/ep-261203"
+              >
+                {(props) => (
+                  <Input
+                    {...props}
+                    value={bbcUrl}
+                    onChange={(event) => {
+                      invalidateBbcFetch();
+                      setBbcUrl(event.target.value);
+                      setBbcError('');
+                      setBbcStatus('idle');
+                    }}
+                    placeholder="https://www.bbc.co.uk/learningenglish/…"
+                    autoComplete="off"
+                    disabled={saving}
+                  />
+                )}
+              </FormField>
+              <div className="flex items-center gap-2">
+                <Checkbox id="exercise-bbc-upload-to-cos" checked disabled aria-hidden="true" />
+                <Label htmlFor="exercise-bbc-upload-to-cos">
+                  A backup copy of the video is always uploaded to COS. Playback starts from BBC and switches to the COS copy if BBC times out.
+                </Label>
+              </div>
+              <Button type="button" variant="outline" onClick={fetchBbc} disabled={bbcStatus === 'fetching' || saving || probing}>
+                {bbcStatus === 'fetching' && <Loader2 className="animate-spin" aria-hidden="true" />}
+                {bbcStatus === 'fetching' ? 'Fetching BBC episode…' : bbcStatus === 'error' ? 'Retry fetch' : 'Fetch video & subtitles'}
+              </Button>
+
+              {bbcStatus === 'idle' && (
+                <Alert aria-live="polite">
+                  <AlertTitle>Ready to fetch</AlertTitle>
+                  <AlertDescription>
+                    The video and its English subtitles will be saved to COS. Playback starts from the BBC stream and
+                    automatically switches to the COS copy if BBC times out.
+                  </AlertDescription>
+                </Alert>
+              )}
+              {bbcStatus === 'fetching' && (
+                <Alert aria-live="polite" aria-busy="true">
+                  <Loader2 className="animate-spin" aria-hidden="true" />
+                  <AlertTitle>Fetching BBC media</AlertTitle>
+                  <AlertDescription>
+                    This can take up to 5 minutes. Keep this dialog open.
+                  </AlertDescription>
+                </Alert>
+              )}
+              {bbcStatus === 'error' && (
+                <Alert variant="destructive" role="alert">
+                  <AlertCircle />
+                  <AlertTitle>Could not fetch BBC media</AlertTitle>
+                  <AlertDescription className="break-all">{bbcError}</AlertDescription>
+                </Alert>
+              )}
+              {bbcStatus === 'success' && (
+                <Alert aria-live="polite">
+                  <CheckCircle2 />
+                  <AlertTitle>BBC media ready</AlertTitle>
                   <AlertDescription>
                     <span className="block break-all">Video: {videoUrl}</span>
                     <span className="block break-all">Fallback (COS): {videoFallbackUrl}</span>

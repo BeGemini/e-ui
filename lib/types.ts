@@ -612,6 +612,7 @@ export type TedFetchErrorCode =
 
 export interface TedFetchRequest {
   url: string;
+  uploadVideoToCos?: boolean;
 }
 
 export interface TedTalkSource {
@@ -632,12 +633,58 @@ export interface TedMediaResources {
 export interface TedFetchSuccessResponse {
   /** Primary playback source: TED's HLS stream. */
   videoUrl: string;
-  /** COS copy of the video; the player falls back to it when the TED stream fails. */
-  videoFallbackUrl: string;
+  /** Optional COS copy of the video; the player falls back to it when the TED stream fails. */
+  videoFallbackUrl?: string;
   subtitleUrl: string;
   probe: ExerciseProbeResult;
 }
 
 export interface TedFetchErrorResponse extends AdminErrorResponse {
   code?: TedFetchErrorCode;
+}
+
+// ===== BBC FETCH =====
+
+export type BbcFetchStatus = 'idle' | 'fetching' | 'success' | 'error';
+
+export type BbcFetchErrorCode =
+  | 'INVALID_URL'
+  | 'EPISODE_NOT_FOUND'
+  | 'VIDEO_UNAVAILABLE'
+  | 'ENGLISH_SUBTITLES_UNAVAILABLE'
+  | 'FFMPEG_UNAVAILABLE'
+  | 'MEDIA_CONVERSION_FAILED'
+  | 'STORAGE_UPLOAD_FAILED'
+  | 'RESOURCE_VALIDATION_FAILED'
+  | 'UPSTREAM_FETCH_FAILED'
+  | 'TIMEOUT';
+
+export interface BbcFetchRequest {
+  url: string;
+}
+
+export interface BbcEpisodeSource {
+  url: string;
+  pagePid: string;
+  videoPid: string;
+  title: string;
+  durationSeconds: number;
+}
+
+export interface BbcMediaResources {
+  hlsStreamUrl: string;
+  subtitleUrl: string;
+}
+
+export interface BbcFetchSuccessResponse {
+  /** Primary playback source: BBC's HLS stream. */
+  videoUrl: string;
+  /** COS copy of the video; the player falls back to it when the BBC stream fails. */
+  videoFallbackUrl: string;
+  subtitleUrl: string;
+  probe: ExerciseProbeResult;
+}
+
+export interface BbcFetchErrorResponse extends AdminErrorResponse {
+  code?: BbcFetchErrorCode;
 }
